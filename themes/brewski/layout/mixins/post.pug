@@ -124,6 +124,8 @@ mixin post(item)
                         .post-toc-list-wrap
                             span.post-toc-indicator
                             ol.post-toc-list
+                    //- PC 端悬停目录条时，只显示当前这一条的标题（JS 控制）
+                    .post-toc-hint(aria-hidden='true')
         article.post-block.post-main
             h1.post-title
                 +postTitle(item.title)

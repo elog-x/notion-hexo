@@ -7,6 +7,12 @@ block description
     - var desc = page.desc || page.title + ' - ' + config.title;
     meta(name='description', content=desc)
 
+block head_extra
+    //- 评论区稍后才会加载，提前把连接建好
+    if theme.giscus && theme.giscus.enable
+        link(rel='preconnect', href='https://giscus.app')
+    link(rel='preconnect', href='https://events.vercount.one')
+
 block container
     include mixins/post.pug
     +post(page)

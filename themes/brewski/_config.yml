@@ -3,6 +3,7 @@ name: "brewski" # 主题名称
 menu: # 菜单配置
   首页: / # 首页链接
   归档: /archives # 归档页面链接
+  项目: /projects # 项目页面链接（数据在 source/_data/projects.yml）
   关于: /about # 关于页面链接
 
 favicon: /favicon.svg # 网站 favicon 图标路径
@@ -31,7 +32,7 @@ giscus: # Giscus 评论系统配置
 live2d: # 小宠物配置
   enable: true
   once: true # 是否仅在当前会话首次加载
-  script: https://cdn.jsdelivr.net/npm/live2d-widget@3.1.4/lib/L2Dwidget.min.js
+  script: /vendor/live2d-widget-3.1.4/L2Dwidget.min.js # live2d-widget 3.1.4，内置在主题 vendor 目录，不再走 jsDelivr；升级时换目录名
   model: /live2d/hijiki/hijiki.model.json
   position: left
   width: 150

@@ -27,7 +27,16 @@ if page && page.updated
 
 
 link(rel='icon', href=url_for(theme.favicon))
-link(rel='stylesheet', href='https://unpkg.com/nanoreset@3.0.1/nanoreset.min.css')
-link(rel='stylesheet', href=url_for('css/theme.css'))
-link(rel='stylesheet', href='https://unpkg.com/tippy.js@6/dist/tippy.css')
+//- 第三方样式放在主题 vendor 目录，不再从 unpkg 加载
+link(rel='stylesheet', href=asset_url('vendor/nanoreset/nanoreset.min.css'))
+link(rel='stylesheet', href=asset_url('css/theme.css'))
+link(rel='stylesheet', href=asset_url('vendor/tippy/tippy.css'))
 link(rel='alternate', type='application/rss+xml', title=config.title + ' RSS Feed', href=url_for('rss.xml'))
+
+//- 小猫咪的脚本和模型提前并行加载；手机端不显示小猫咪，也就不加载。
+//- 模型文件要带 crossorigin：live2d 用 XHR / CORS 图片方式请求，不带的话预加载对不上会下载两遍
+if theme.live2d && theme.live2d.enable
+    each asset in live2d_preloads()
+        link(rel='preload', href=asset.href, as=asset.as, crossorigin=(asset.as === 'script' ? null : 'anonymous'), media='(min-width: 761px)')
+
+block head_extra

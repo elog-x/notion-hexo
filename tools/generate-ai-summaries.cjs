@@ -43,11 +43,36 @@ function loadEnvFile(filePath) {
 
 loadEnvFile(ELOG_ENV_FILE);
 
-const API_URL = process.env.ZHIPU_AI_BASE_URL || 'https://open.bigmodel.cn/api/paas/v4/chat/completions';
-const MODEL = process.env.ZHIPU_AI_MODEL || 'glm-4.7-flashx';
-const THINKING_TYPE = process.env.ZHIPU_AI_THINKING || 'disabled';
-const MAX_INPUT_CHARS = Number(process.env.ZHIPU_AI_MAX_INPUT_CHARS || 12000);
-const MAX_OUTPUT_TOKENS = Number(process.env.ZHIPU_AI_MAX_OUTPUT_TOKENS || 240);
+// DeepSeek 兼容 OpenAI 接口，deepseek-flash 同时支持图像理解与 1M 上下文
+const API_URL = (process.env.DEEPSEEK_BASE_URL || 'https://api.deepseek.com').replace(/\/+$/, '');
+const MODEL = process.env.DEEPSEEK_MODEL || 'deepseek-flash';
+const THINKING_ENABLED = (process.env.DEEPSEEK_THINKING || 'disabled').trim().toLowerCase() === 'enabled';
+const REASONING_EFFORT = process.env.DEEPSEEK_REASONING_EFFORT || 'high';
+const MAX_INPUT_CHARS = Number(process.env.DEEPSEEK_MAX_INPUT_CHARS || 400000);
+const MAX_OUTPUT_TOKENS = Number(process.env.DEEPSEEK_MAX_OUTPUT_TOKENS || 1000);
+// 与提示词中的字数要求保持一致
+const MIN_SUMMARY_CHARS = Number(process.env.DEEPSEEK_MIN_SUMMARY_CHARS || 120);
+const MAX_SUMMARY_CHARS = Number(process.env.DEEPSEEK_MAX_SUMMARY_CHARS || 220);
+const MAX_IMAGES = Number(process.env.DEEPSEEK_MAX_IMAGES || 20);
+const MAX_CODE_CHARS = 2000;
+const MAX_IMAGE_BYTES = 16 * 1024 * 1024;
+const MAX_IMAGE_TOTAL_BYTES = 24 * 1024 * 1024;
+const REQUEST_TIMEOUT_MS = Number(
+  process.env.DEEPSEEK_TIMEOUT_MS || (THINKING_ENABLED ? 180000 : 60000)
+);
+const MAX_ATTEMPTS = 3;
+const SCHEMA_VERSION = 2;
+
+const IMAGE_MIME_TYPES = {
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.gif': 'image/gif',
+  '.webp': 'image/webp'
+};
+
+// 依次匹配：围栏代码块（保护其中的图片语法不被误识别）、Markdown 图片、HTML 图片
+const ARTICLE_TOKEN_PATTERN = /(`{3,}|~{3,})[^\n]*\n[\s\S]*?\n[ \t]*\1[ \t]*(?=\n|$)|!\[([^\]]*)\]\(\s*([^)\s]+)(?:\s+"[^"]*")?\s*\)|<img\b[^>]*\bsrc=["']([^"']+)["'][^>]*>/g;
 
 function parseArgs(argv) {
   const args = Array.isArray(argv) ? argv : [];
@@ -67,6 +92,14 @@ const DEFAULT_SYSTEM_PROMPT = [
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function sha1(value) {
+  return crypto.createHash('sha1').update(value).digest('hex');
+}
+
+function createRequestError(status, message) {
+  return Object.assign(new Error(message), { status });
 }
 
 function normalizePath(value) {
@@ -155,27 +188,132 @@ function readFrontMatterScalar(frontMatter, key) {
   return value;
 }
 
-function stripMarkdown(markdown) {
-  return markdown
-    .replace(/```[\s\S]*?```/g, ' ')
-    .replace(/`[^`]*`/g, ' ')
-    .replace(/!\[[^\]]*\]\([^)]+\)/g, ' ')
+function getImageExtension(src) {
+  const cleanPath = src.split('?')[0].split('#')[0];
+  return path.extname(cleanPath).toLowerCase();
+}
+
+function resolveImage(src, postDir) {
+  const extension = getImageExtension(src);
+  const mimeType = IMAGE_MIME_TYPES[extension];
+
+  if (/^data:image\//i.test(src)) {
+    if (!mimeType && !Object.values(IMAGE_MIME_TYPES).some((type) => src.startsWith(`data:${type}`))) return null;
+    return { url: src, bytes: 0, sig: sha1(src) };
+  }
+
+  if (/^https?:\/\//i.test(src)) {
+    if (!mimeType) return null;
+    return { url: src, bytes: 0, sig: sha1(src) };
+  }
+
+  if (!mimeType) return null;
+
+  let relativePath = src;
+  try {
+    relativePath = decodeURIComponent(src);
+  } catch (error) {
+  }
+
+  const candidates = relativePath.startsWith('/')
+    ? [path.join(SOURCE_DIR, relativePath)]
+    : [path.resolve(postDir, relativePath), path.join(SOURCE_DIR, relativePath)];
+  const filePath = candidates.find((candidate) => fs.existsSync(candidate) && fs.statSync(candidate).isFile());
+  if (!filePath) return null;
+
+  const stat = fs.statSync(filePath);
+  if (stat.size > MAX_IMAGE_BYTES) return null;
+
+  const buffer = fs.readFileSync(filePath);
+  return {
+    url: `data:${mimeType};base64,${buffer.toString('base64')}`,
+    bytes: buffer.length,
+    sig: sha1(buffer)
+  };
+}
+
+function cleanArticleText(text) {
+  return text
     .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
-    .replace(/^>\s*/gm, '')
+    .replace(/^\s{0,3}>\s?/gm, '')
     .replace(/<[^>]+>/g, ' ')
-    .replace(/^\s{0,3}[-*+]\s+/gm, '')
-    .replace(/^\s{0,3}\d+\.\s+/gm, '')
-    .replace(/^#{1,6}\s+/gm, '')
-    .replace(/[*_~]/g, '')
     .replace(/\r/g, '')
-    .replace(/\n{2,}/g, '\n')
-    .replace(/[ \t]{2,}/g, ' ')
-    .replace(/\n/g, ' ')
+    .replace(/[ \t]+$/gm, '')
+    .replace(/\n{3,}/g, '\n\n')
     .trim();
 }
 
-function computeHash(title, body) {
-  return crypto.createHash('sha1').update(`${title}\n${body}`).digest('hex');
+function clipCodeBlock(block) {
+  if (block.length <= MAX_CODE_CHARS) return block;
+  return `${block.slice(0, MAX_CODE_CHARS)}\n…（代码块已截断）`;
+}
+
+function prepareArticle(rawBody, title, postDir) {
+  const images = [];
+  const parts = [];
+  let totalImageBytes = 0;
+  let cursor = 0;
+  let match;
+
+  parts.push({ type: 'text', text: `文章标题：${title || '未命名文章'}\n\n文章正文（图片按原文位置穿插）：\n\n` });
+
+  ARTICLE_TOKEN_PATTERN.lastIndex = 0;
+  while ((match = ARTICLE_TOKEN_PATTERN.exec(rawBody)) !== null) {
+    const textBetween = cleanArticleText(rawBody.slice(cursor, match.index));
+    if (textBetween) parts.push({ type: 'text', text: textBetween });
+    cursor = ARTICLE_TOKEN_PATTERN.lastIndex;
+
+    if (match[1]) {
+      parts.push({ type: 'text', text: `\n${clipCodeBlock(match[0])}\n` });
+      continue;
+    }
+
+    const src = (match[3] || match[4] || '').trim();
+    const alt = (match[2] || '').trim();
+    const image = resolveImage(src, postDir);
+    if (!image) continue;
+
+    if (images.length >= MAX_IMAGES || totalImageBytes + image.bytes > MAX_IMAGE_TOTAL_BYTES) {
+      console.log(`  图片超过数量或体积上限，已跳过: ${src}`);
+      continue;
+    }
+
+    totalImageBytes += image.bytes;
+    images.push(image);
+    const label = alt || path.posix.basename(src.split('?')[0]);
+    parts.push({ type: 'text', text: `\n[图片 ${images.length}：${label}]\n` });
+    parts.push({ type: 'image_url', image_url: { url: image.url } });
+  }
+
+  const tailText = cleanArticleText(rawBody.slice(cursor));
+  if (tailText) parts.push({ type: 'text', text: tailText });
+  parts.push({ type: 'text', text: '\n\n请直接输出摘要正文。' });
+
+  // 命中上限时退回纯文本，避免截断后图片与正文错位
+  const truncation = `\n\n[内容已截断，共 ${rawBody.length} 字]`;
+  const textContent = parts
+    .filter((part) => part.type === 'text')
+    .map((part) => part.text)
+    .join('');
+  if (textContent.length > MAX_INPUT_CHARS) {
+    return {
+      parts: null,
+      imageSignature: '',
+      imageCount: 0,
+      text: `${textContent.slice(0, MAX_INPUT_CHARS)}${truncation}`
+    };
+  }
+
+  return {
+    parts,
+    imageSignature: sha1(images.map((image) => image.sig).join('\n')),
+    imageCount: images.length,
+    text: textContent
+  };
+}
+
+function computeHash(title, article, prompt) {
+  return sha1(`${SCHEMA_VERSION}\n${title}\n${article.text}\n${article.imageSignature}\n${MODEL}\n${prompt}`);
 }
 
 function normalizeSummary(text) {
@@ -213,7 +351,60 @@ function getResponseText(data) {
     .join('\n');
 }
 
-async function requestSummary(apiKey, prompt, title, bodyText) {
+function buildPayload(prompt, article, options) {
+  const useImages = options.images && article.parts && article.imageCount > 0;
+  const hint = article.hint ? `\n\n${article.hint}` : '';
+  const content = useImages
+    ? (hint ? article.parts.concat([{ type: 'text', text: hint }]) : article.parts)
+    : article.text + hint;
+
+  const payload = {
+    model: MODEL,
+    max_tokens: options.maxTokens,
+    messages: [
+      { role: 'system', content: prompt },
+      { role: 'user', content }
+    ],
+    thinking: { type: THINKING_ENABLED ? 'enabled' : 'disabled' }
+  };
+
+  // 思考模式下 temperature 不生效
+  if (THINKING_ENABLED) {
+    if (REASONING_EFFORT) payload.reasoning_effort = REASONING_EFFORT;
+  } else {
+    payload.temperature = 0.3;
+  }
+
+  return payload;
+}
+
+function getLengthHint(summary) {
+  const length = summary.length;
+  const range = `${MIN_SUMMARY_CHARS}-${MAX_SUMMARY_CHARS} 字`;
+  if (length > MAX_SUMMARY_CHARS) {
+    return `注意：上一次输出的摘要共 ${length} 个字符，超过 ${MAX_SUMMARY_CHARS} 字的上限。请重新输出，删减次要信息，严格控制在 ${range}以内。`;
+  }
+  if (length < MIN_SUMMARY_CHARS) {
+    return `注意：上一次输出的摘要只有 ${length} 个字符，信息不足。请重新输出，补充正文中的关键信息，严格控制在 ${range}之间。`;
+  }
+  return '';
+}
+
+async function generateSummary(apiKey, prompt, article) {
+  let summary = await requestSummary(apiKey, prompt, article);
+  const hint = getLengthHint(summary);
+  if (!hint) return summary;
+
+  console.log(`  摘要 ${summary.length} 字，不符合字数要求，重新生成`);
+  const hintedArticle = Object.assign({}, article, { hint });
+  summary = await requestSummary(apiKey, prompt, hintedArticle);
+  if (getLengthHint(summary)) {
+    console.log(`  提示：重新生成后仍为 ${summary.length} 字`);
+  }
+  return summary;
+}
+
+async function postChatCompletion(apiKey, payload) {
   if (typeof fetch !== 'function') {
     throw new Error('当前 Node 版本不支持 fetch，请升级到 Node 18+。');
   }
@@ -221,34 +412,12 @@ async function requestSummary(apiKey, prompt, title, bodyText) {
   const controller = typeof AbortController === 'function' ? new AbortController() : null;
   const timeout = setTimeout(() => {
     if (controller) controller.abort();
-  }, 45000);
-
-  const articleText = bodyText.length > MAX_INPUT_CHARS ? `${bodyText.slice(0, MAX_INPUT_CHARS)}\n\n[内容已截断]` : bodyText;
-  const userContent = [
-    `文章标题：${title || '未命名文章'}`,
-    '',
-    '文章正文：',
-    articleText,
-    '',
-    '请直接输出摘要正文。'
-  ].join('\n');
-
-  const payload = {
-    model: MODEL,
-    temperature: 0.3,
-    max_tokens: MAX_OUTPUT_TOKENS,
-    messages: [
-      { role: 'system', content: prompt },
-      { role: 'user', content: userContent }
-    ]
-  };
-  if (THINKING_TYPE) {
-    payload.thinking = { type: THINKING_TYPE };
-  }
+  }, REQUEST_TIMEOUT_MS);
 
   let response;
+  let networkError = null;
   try {
-    response = await fetch(API_URL, {
+    response = await fetch(`${API_URL}/chat/completions`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -257,8 +426,15 @@ async function requestSummary(apiKey, prompt, title, bodyText) {
       body: JSON.stringify(payload),
       signal: controller ? controller.signal : undefined
     });
+  } catch (error) {
+    networkError = error;
   } finally {
     clearTimeout(timeout);
+  }
+
+  if (!response) {
+    const isTimeout = networkError && (networkError.name === 'AbortError' || networkError.name === 'TimeoutError');
+    throw createRequestError(0, isTimeout ? `请求超时（${Math.round(REQUEST_TIMEOUT_MS / 1000)}s）` : `网络错误：${networkError.message}`);
   }
 
   const text = await response.text();
@@ -267,21 +443,65 @@ async function requestSummary(apiKey, prompt, title, bodyText) {
     data = JSON.parse(text);
   } catch (error) {
     if (!response.ok) {
-      throw new Error(`请求失败(${response.status})，返回非 JSON：${text.slice(0, 200)}`);
+      throw createRequestError(response.status, `请求失败(${response.status})，返回非 JSON：${text.slice(0, 200)}`);
     }
-    throw new Error(`接口返回非 JSON：${text.slice(0, 200)}`);
+    throw createRequestError(response.status, `接口返回非 JSON：${text.slice(0, 200)}`);
   }
 
   if (!response.ok) {
     const message = (data && data.error && data.error.message) || JSON.stringify(data).slice(0, 240);
-    throw new Error(`请求失败(${response.status})：${message}`);
+    throw createRequestError(response.status, `请求失败(${response.status})：${message}`);
   }
 
+  const finishReason = data && data.choices && data.choices[0] && data.choices[0].finish_reason;
   const summary = normalizeSummary(getResponseText(data));
-  if (!summary) {
-    throw new Error(`接口返回成功，但摘要内容为空。response=${JSON.stringify(data).slice(0, 300)}`);
+
+  const usage = (data && data.usage) || {};
+  const reasoningTokens = (usage.completion_tokens_details && usage.completion_tokens_details.reasoning_tokens) || 0;
+  console.log(
+    `  tokens: 输入 ${usage.prompt_tokens || '-'}，输出 ${usage.completion_tokens || '-'}` +
+    `${reasoningTokens ? `（含思考 ${reasoningTokens}）` : ''}`
+  );
+
+  return { summary, finishReason };
+}
+
+async function requestSummary(apiKey, prompt, article) {
+  let withImages = article.imageCount > 0;
+  let maxTokens = THINKING_ENABLED ? Math.max(MAX_OUTPUT_TOKENS, 8192) : MAX_OUTPUT_TOKENS;
+  let lastError = null;
+
+  for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt += 1) {
+    try {
+      const result = await postChatCompletion(apiKey, buildPayload(prompt, article, { images: withImages, maxTokens }));
+      if (result.finishReason === 'length') {
+        throw createRequestError(200, `输出被截断（max_tokens=${maxTokens}）`);
+      }
+      if (!result.summary) {
+        throw createRequestError(200, `接口返回成功，但摘要内容为空。finish_reason=${result.finishReason}`);
+      }
+      return result.summary;
+    } catch (error) {
+      lastError = error;
+      let reason = '';
+
+      if (withImages && error.status === 400) {
+        withImages = false;
+        reason = '图片不被接口支持，改为纯文本重试';
+      } else if (/输出被截断/.test(error.message) && maxTokens < MAX_OUTPUT_TOKENS * 8) {
+        maxTokens *= 2;
+        reason = `提高 max_tokens 至 ${maxTokens} 后重试`;
+      } else if (error.status === 0 || error.status === 429 || error.status >= 500) {
+        reason = '接口或网络异常，稍后重试';
+      }
+
+      if (!reason || attempt >= MAX_ATTEMPTS) throw error;
+      console.log(`  ${reason}：${error.message}`);
+      await sleep(1000 * attempt);
+    }
   }
-  return summary;
+
+  throw lastError;
 }
 
 function createDefaultCache() {
@@ -303,7 +523,7 @@ function loadCache() {
 
 async function main() {
   const cli = parseArgs(process.argv.slice(2));
-  const apiKey = (process.env.ZHIPU_AI_API_KEY || '').trim();
+  const apiKey = (process.env.DEEPSEEK_API_KEY || '').trim();
   const prompt = readPrompt();
   const cache = loadCache();
   const files = listMarkdownFiles(POSTS_DIR);
@@ -321,19 +541,21 @@ async function main() {
     return;
   }
 
+  console.log(`[ai-summary] 模型: ${MODEL}，接口: ${API_URL}，思考模式: ${THINKING_ENABLED ? `开启（${REASONING_EFFORT}）` : '关闭'}`);
+
   for (const filePath of files) {
     const raw = fs.readFileSync(filePath, 'utf8');
     const parsed = splitFrontMatter(raw);
     const title = readFrontMatterScalar(parsed.frontMatter, 'title') || path.basename(filePath, path.extname(filePath));
-    const plainBody = stripMarkdown(parsed.body || '');
-    if (!plainBody) {
+    const article = prepareArticle(parsed.body || '', title, path.dirname(filePath));
+    if (!article.text) {
       skipped += 1;
       continue;
     }
 
     const key = normalizePath(path.relative(SOURCE_DIR, filePath));
     activeKeys.add(key);
-    const hash = computeHash(title, plainBody);
+    const hash = computeHash(title, article, prompt);
     const existed = cache.items[key];
 
     if (!cli.force && existed && existed.hash === hash && typeof existed.summary === 'string' && existed.summary.trim()) {
@@ -347,17 +569,19 @@ async function main() {
     }
 
     try {
-      const summary = await requestSummary(apiKey, prompt, title, plainBody);
+      console.log(`[ai-summary] 生成中: ${key}${article.imageCount ? `（含 ${article.imageCount} 张图片）` : ''}`);
+      const summary = await generateSummary(apiKey, prompt, article);
       cache.items[key] = {
         title,
         hash,
         summary,
         model: MODEL,
+        imageCount: article.imageCount,
         generatedAt: new Date().toISOString()
       };
       changed = true;
       generated += 1;
-      console.log(`[ai-summary] 已生成: ${key}`);
+      console.log('[ai-summary] 已生成');
       await sleep(250);
     } catch (error) {
       failed += 1;
@@ -380,7 +604,7 @@ async function main() {
   }
 
   if (!apiKey) {
-    console.log('[ai-summary] 未设置 ZHIPU_AI_API_KEY，本次仅复用本地缓存。');
+    console.log('[ai-summary] 未设置 DEEPSEEK_API_KEY，本次仅复用本地缓存。');
   }
   if (cli.force) {
     console.log('[ai-summary] 已启用 --force，忽略缓存哈希并强制重算。');

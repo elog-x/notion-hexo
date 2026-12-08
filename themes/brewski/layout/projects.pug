@@ -1,0 +1,28 @@
+extends partial/layout.pug
+
+block site_title
+    != page.title + ' • ' + config.title
+
+block description
+    - var desc = page.desc || page.title + ' - ' + config.title;
+    meta(name='description', content=desc)
+
+block container
+    include mixins/project.pug
+    - var projects = (site.data && site.data.projects) ? site.data.projects : []
+    .post.projects-page
+        article.post-block
+            h1.post-title
+                != page.title
+            if page.content && page.content.trim()
+                .post-content.projects-intro
+                    != page.content
+            if projects.length
+                .project-grid
+                    each project in projects
+                        +projectCard(project)
+            else
+                p.projects-empty 暂无项目
+
+block copyright
+    include partial/copyright.pug

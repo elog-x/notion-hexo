@@ -1,13 +1,14 @@
 {
   "version": 1,
-  "updatedAt": "2026-02-14T17:08:49.076Z",
+  "updatedAt": "2026-12-08T03:33:45.631Z",
   "items": {
     "_posts/从 xLog 到 Notion + Hexo：折腾是为了更好地躺平.md": {
       "title": "从 xLog 到 Notion + Hexo：折腾是为了更好地躺平",
-      "hash": "e37ebac748ec8217a765c58597e74b45f96ead97",
-      "summary": "作者因 xLog 平台服务不稳定导致数据丢失，痛定思痛将博客迁移至 Notion + Hexo + GitHub Actions + Vercel 组合。利用 Notion 作为 Headless CMS 提供顺滑写作体验，通过自动化流程实现云端一键发布。作者基于开源模板二次开发，解决了图片存储问题，并集成了 AI 摘要、侧边栏及评论系统，最终实现了极简发布与高性能优化的完美平衡。",
-      "model": "glm-4.7-flashx",
-      "generatedAt": "2026-02-14T17:08:48.825Z"
+      "hash": "fbec45398788171cea8b6840bfed1f480bfbb4f4",
+      "summary": "作者因 xLog 无法访问、数据难以备份、IPFS 图片“随缘加载”而决定迁移博客，最终选用 Notion 作无头 CMS、Hexo 生成静态页面、GitHub Actions 定时拉取并转换内容、Vercel 部署并加速。迁移基于 notion-hexo 模板二次开发，图片经 Elog 导出后随静态资源本地部署，避免依赖第三方图床。代价是旧文章截图大多无法找回。新流程只需在 Notion 将状态改为已发布，约两分钟即可自动上线。",
+      "model": "deepseek-flash",
+      "imageCount": 2,
+      "generatedAt": "2026-12-08T03:33:45.365Z"
     }
   }
 }

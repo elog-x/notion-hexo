@@ -10,3 +10,8 @@ _multiconfig.yml
 .elog.env
 
 tasks/*
+.zcode
+/tasks
+.codegraph
+/AGENTS.md
+/CLAUDE.md

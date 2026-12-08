@@ -1,0 +1,14 @@
+# 项目页（/projects）的数据源，卡片按这里的顺序从左到右、从上到下排列。
+# 改完这个文件重新构建即可，不用改模板。
+#
+# 字段说明：
+#   name  项目名称（必填）
+#   desc  项目描述，1-2 句；建议 35 字以内，过长的部分在卡片上会以省略号收起（悬停可见全文）
+#   link  点击卡片后在新标签页打开的地址；不填则卡片不可点击
+#   icon  图标（可选）：站内路径（如 /projects/earbuddy-mark.svg）或完整的图片地址，也可以直接写一个 emoji；
+#         不填则显示项目名称的首字。图标文件放在 themes/brewski/source/ 下
+
+- name: EarBuddy
+  desc: Windows 任务栏的蓝牙耳机电量监控工具
+  link: https://github.com/devyujie/earbuddy
+  icon: /projects/earbuddy-mark.svg

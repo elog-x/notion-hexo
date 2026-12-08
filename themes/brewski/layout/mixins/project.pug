@@ -1,0 +1,26 @@
+mixin projectCard(project)
+    - var name = project.name || project.title || ''
+    - var desc = project.desc || project.description || ''
+    - var link = project.link || project.url || ''
+    if name
+        if link
+            a.project-card(href=link target='_blank' rel='noopener noreferrer' title=desc || name)
+                +projectCardInner(project, name, desc)
+        else
+            .project-card.project-card-static
+                +projectCardInner(project, name, desc)
+
+mixin projectCardInner(project, name, desc)
+    article.project-card-inner
+        span.project-card-icon(aria-hidden='true')
+            if project.icon && project.icon.charAt(0) === '/'
+                img(src=url_for(project.icon) alt='' width='28' height='28' loading='lazy' decoding='async')
+            else if project.icon && /^https?:\/\//i.test(project.icon)
+                img(src=project.icon alt='' width='28' height='28' loading='lazy' decoding='async' referrerpolicy='no-referrer')
+            else if project.icon
+                != project.icon
+            else
+                = name.charAt(0)
+        h2.project-card-name= name
+        if desc
+            p.project-card-desc= desc

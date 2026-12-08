@@ -50,8 +50,7 @@ jobs:
 
       - name: 生成 AI 摘要缓存
         env:
-          ZHIPU_AI_API_KEY: ${{ secrets.ZHIPU_AI_API_KEY }}
-          ZHIPU_AI_MODEL: glm-4.7-flashx
+          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
         run: |
           npm run summary:generate
           git status --short
